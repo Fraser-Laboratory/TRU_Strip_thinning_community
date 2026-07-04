@@ -1,3 +1,18 @@
 # TRU_Strip_thinning_community
 
-Repository to store code for the Goudie project related to short-term community change. New package
+Repository to store code for the Goudie project related to short-term community change.
+
+vegetation_data.csv\
+Field vegetation data used for the diversity analyses. Species composition was recorded at the quadrat level, with five quadrats (q1–q5) sampled within each strip.
+
+richness_df.csv\
+Derived richness dataset created after applying the core/transient species framework. This file contains total richness, core richness, transient richness, and transient proportion calculated at the quadrat level.
+
+Biomass_t.csv\
+Field aboveground biomass data collected at the strip level. Biomass was measured at the strip scale, with three observations corresponding to the available sampling structure.
+
+CO2.csv\
+Soil CO₂ flux data collected at the strip level, with three observations per sampling structure. Measurements were taken across three seasonal periods: May, representing the early growing season (EGS); July, representing the peak growing season (PGS); and October, representing the late growing season (LGS).
+
+richness_cn_df.csv\
+Combined quadrat-level dataset linking plant diversity and soil measurements. Diversity and soil variables were collected from quadrats q1–q5 within each strip.

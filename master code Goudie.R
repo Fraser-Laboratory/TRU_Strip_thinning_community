@@ -1,254 +1,52 @@
 
-library(tidyverse)
+## Packages
+
+library(dplyr)
+library(tidyr)
+library(tibble)
+library(ggplot2)
+library(grid)
 library(lme4)
 library(lmerTest)
-library(car)
-library(writexl)
-library(patchwork)
-library(betapart)
-library(vegan)
 library(glmmTMB)
+library(car)
 library(DHARMa)
 library(emmeans)
 library(multcomp)
-library(janitor)
-# -----------------------------
-# 1. Clean column names
-# -----------------------------
-# This converts names to lower_case format and avoids duplicated naming issues.
-
-final_table <- final_table %>%
-  clean_names()
+library(vegan)
+library(betapart)
+library(patchwork)
+library(writexl)
 
 
-# -----------------------------
-# 2. Basic structure of the dataset
-# -----------------------------
-
-dim(final_table)
-names(final_table)
-glimpse(final_table)
-head(final_table, 10)
-
-
-# -----------------------------
-# 3. Identify metadata columns
-# -----------------------------
-# These are design/environmental/identifier variables.
-# Adjust this list only if your dataset has additional metadata columns.
-
-metadata_cols <- c(
-  "block",
-  "plot",
-  "year",
-  "trt",
-  "treatment",
-  "strip",
-  "strip_id",
-  "quadrat",
-  "quad",
-  "q",
-  "distance",
-  "distance_road",
-  "elevation",
-  "slope",
-  "orientation"
+##  data
+vegetation_data <- read.csv(
+  file = "data/vegetation_data.csv",
+  stringsAsFactors = FALSE
 )
 
-# Keep only metadata columns that are actually present in final_table
-metadata_cols <- intersect(metadata_cols, names(final_table))
+richness_df <- read.csv(
+  file = "data/richness_df.csv",
+  stringsAsFactors = FALSE
+)
 
-# Species columns are all columns that are not metadata
-species_cols <- setdiff(names(final_table), metadata_cols)
+Biomass_t <- read.csv(
+  file = "data/Biomass_t.csv",
+  stringsAsFactors = FALSE
+)
 
+CO2 <- read.csv(
+  file = "data/CO2.csv",
+  stringsAsFactors = FALSE
+)
 
-# -----------------------------
-# 4. Check detected columns
-# -----------------------------
-
-metadata_cols
-species_cols
-
-length(metadata_cols)
-length(species_cols)
-
-
-# -----------------------------
-# 5. Check key design variables
-# -----------------------------
-
-# Year
-if ("year" %in% names(final_table)) {
-  table(final_table$year, useNA = "ifany")
-}
-
-# Treatment
-if ("trt" %in% names(final_table)) {
-  table(final_table$trt, useNA = "ifany")
-}
-
-if ("treatment" %in% names(final_table)) {
-  table(final_table$treatment, useNA = "ifany")
-}
-
-# Block
-if ("block" %in% names(final_table)) {
-  table(final_table$block, useNA = "ifany")
-}
-
-# Plot / strip identifiers
-if ("plot" %in% names(final_table)) {
-  table(final_table$plot, useNA = "ifany")
-}
-
-if ("strip_id" %in% names(final_table)) {
-  table(final_table$strip_id, useNA = "ifany")
-}
-
-if ("quadrat" %in% names(final_table)) {
-  table(final_table$quadrat, useNA = "ifany")
-}
+richness_cn_df <- read.csv(
+  file = "data/richness_cn_df.csv",
+  stringsAsFactors = FALSE
+)
+             ############################################ 1. Beta diversity ############################################
 
 
-# -----------------------------
-# 6. Summary of numeric metadata variables
-# -----------------------------
-
-numeric_metadata_cols <- metadata_cols[
-  sapply(final_table[metadata_cols], is.numeric)
-]
-
-if (length(numeric_metadata_cols) > 0) {
-  summary(final_table[numeric_metadata_cols])
-}
-
-
-# -----------------------------
-# 7. Check species cover columns
-# -----------------------------
-# This assumes species columns contain cover values, usually 0 to 100.
-
-summary(final_table[species_cols])
-
-
-# Minimum and maximum cover value for each species
-species_ranges <- final_table %>%
-  summarise(
-    across(
-      all_of(species_cols),
-      list(
-        min = ~min(.x, na.rm = TRUE),
-        max = ~max(.x, na.rm = TRUE)
-      )
-    )
-  )
-
-species_ranges
-
-
-# -----------------------------
-# 8. Species frequency check
-# -----------------------------
-# Number of quadrat-year observations where each species has cover > 0.
-
-nonzero_counts <- final_table %>%
-  summarise(
-    across(
-      all_of(species_cols),
-      ~sum(.x > 0, na.rm = TRUE)
-    )
-  ) %>%
-  pivot_longer(
-    cols = everything(),
-    names_to = "species",
-    values_to = "nonzero_observations"
-  ) %>%
-  arrange(desc(nonzero_observations))
-
-head(nonzero_counts, 20)
-tail(nonzero_counts, 20)
-
-
-# -----------------------------
-# 9. Optional: check missing values
-# -----------------------------
-
-missing_summary <- final_table %>%
-  summarise(
-    across(
-      everything(),
-      ~sum(is.na(.x))
-    )
-  ) %>%
-  pivot_longer(
-    cols = everything(),
-    names_to = "variable",
-    values_to = "n_missing"
-  ) %>%
-  arrange(desc(n_missing))
-
-missing_summary
-
-############################################################################
-
-# ============================================================
-# GOUDIE PAPER - PART 1B
-# Create sampling identifiers: strip_id, quadrat_id, and sample_id
-# ============================================================
-
-# Make sure treatment, year, and block are factors/clean variables
-final_table <- final_table %>%
-  mutate(
-    block = factor(block),
-    year = factor(year, levels = c("2018", "2019", "2020")),
-    trt = factor(trt, levels = c("Control", "10 m", "15 m", "20 m")),
-    orientation = factor(orientation)
-  )
-
-# ------------------------------------------------------------
-# Create strip and quadrat identifiers
-# ------------------------------------------------------------
-# Assumption:
-# Within each block × treatment × year combination, rows are ordered as:
-# strip 1: quadrats 1–5
-# strip 2: quadrats 1–5
-#
-# This matches the design:
-# 3 blocks × 4 treatments × 2 strips × 5 quadrats × 3 years = 360 rows
-
-final_table <- final_table %>%
-  group_by(block, trt, year) %>%
-  mutate(
-    row_within_block_trt_year = row_number(),
-    strip_number = ceiling(row_within_block_trt_year / 5),
-    quadrat_number = ((row_within_block_trt_year - 1) %% 5) + 1
-  ) %>%
-  ungroup() %>%
-  mutate(
-    strip_id = paste(block, trt, strip_number, sep = "_"),
-    quadrat_id = paste(block, trt, strip_number, quadrat_number, sep = "_"),
-    sample_id = paste(quadrat_id, year, sep = "_")
-  )
-
-# Check that structure is correct
-final_table %>%
-  count(year, block, trt, strip_number)
-
-final_table %>%
-  count(year, block, trt, strip_number, quadrat_number)
-
-# Check number of unique IDs
-n_distinct(final_table$strip_id)
-n_distinct(final_table$quadrat_id)
-n_distinct(final_table$sample_id)
-
-################################################## Beta diversity #################################################
-
-
-
-
-
-############################################################
 ##   metadata and community matrix
 
 
@@ -289,7 +87,7 @@ dim(comm_pa)
 head(comm_pa[, 1:10])
 
 
-## Jaccard beta-diversity partitioning
+## Jaccard beta-diversity 
 
 
 beta_jac <- betapart::beta.pair(
@@ -313,26 +111,18 @@ mean_jaccard <- data.frame(
 mean_jaccard
 
 
-############################################################
-## 4. Full PERMANOVA on Jaccard turnover
-############################################################
 
-set.seed(123)
+##  PERMANOVA on Jaccard turnover
 
+
+set.seed(1990)
 permanova_turnover <- vegan::adonis2(
   jac_turnover ~ year + trt + distance + elevation + slope + orientation,
   data = metadata,
   strata = metadata$block,
   permutations = 999
 )
-
 permanova_turnover
-
-
-############################################################
-## 5. Table 1: Full PERMANOVA table
-############################################################
-
 table1_permanova <- as.data.frame(permanova_turnover) %>%
   tibble::rownames_to_column("Factor") %>%
   dplyr::rename(
@@ -369,10 +159,7 @@ table1_permanova <- as.data.frame(permanova_turnover) %>%
 
 table1_permanova
 
-
-############################################################
-## 6. Pairwise PERMANOVA by year
-############################################################
+## Pairwise PERMANOVA by year
 
 run_pairwise_year_permanova <- function(year1, year2, metadata, comm_pa) {
   
@@ -401,7 +188,7 @@ run_pairwise_year_permanova <- function(year1, year2, metadata, comm_pa) {
   )
 }
 
-set.seed(123)
+set.seed(1990)
 
 pair_2018_2019 <- run_pairwise_year_permanova("2018", "2019", metadata, comm_pa)
 pair_2018_2020 <- run_pairwise_year_permanova("2018", "2020", metadata, comm_pa)
@@ -411,11 +198,7 @@ pair_2018_2019$permanova
 pair_2018_2020$permanova
 pair_2019_2020$permanova
 
-
-############################################################
-## 7. Table 2: Pairwise PERMANOVA table
-############################################################
-
+##  Pairwise PERMANOVA table
 extract_pairwise <- function(pair_object) {
   
   x <- as.data.frame(pair_object$permanova)
@@ -454,9 +237,9 @@ table2_pairwise_permanova <- dplyr::bind_rows(
 table2_pairwise_permanova
 
 
-############################################################
-## 8. Bootstrap SE for pairwise R2
-############################################################
+
+## Bootstrap SE for pairwise R2
+
 
 boot_R2_pair <- function(year1, year2, metadata, comm_pa, n_boot = 199) {
   
@@ -502,10 +285,8 @@ boot_R2_pair <- function(year1, year2, metadata, comm_pa, n_boot = 199) {
 }
 
 
-############################################################
-## 9. Data for Figure 2A: nestedness vs turnover
-############################################################
 
+## Data for Figure 
 turn_vals <- as.numeric(jac_turnover)
 nest_vals <- as.numeric(jac_nested)
 
@@ -521,12 +302,7 @@ beta_box <- tibble::tibble(
     component = factor(component, levels = c("Nestedness", "Turnover"))
   )
 
-
-############################################################
-## 10. Figure 2A: nestedness vs turnover
-############################################################
-
-
+## Figure 2A
 fig2A <- ggplot(beta_box, aes(x = component, y = value, fill = component)) +
   geom_boxplot(
     outlier.size = 0.6,
@@ -569,12 +345,9 @@ fig2A <- ggplot(beta_box, aes(x = component, y = value, fill = component)) +
 
 fig2A
 
-############################################################
-## 11. Data for Figure 2B: pairwise PERMANOVA R2
-############################################################
 
-set.seed(123)
-
+## Figure 2B
+set.seed(1990)
 pairwise_R2 <- table2_pairwise_permanova %>%
   dplyr::mutate(
     comparison = factor(
@@ -592,11 +365,6 @@ pairwise_R2 <- table2_pairwise_permanova %>%
   )
 
 pairwise_R2
-
-
-############################################################
-## 12. Figure 2B: pairwise PERMANOVA R2
-############################################################
 
 fig2B <- ggplot(pairwise_R2, aes(x = comparison, y = R2_percent, fill = fill_col)) +
   geom_col(
@@ -648,24 +416,15 @@ fig2B <- ggplot(pairwise_R2, aes(x = comparison, y = R2_percent, fill = fill_col
 
 fig2B
 
-############################################################
-## 13. Combine Figure 2 with patchwork
-############################################################
 
+## Final plot fig.2
 fig2 <- fig2A + fig2B +
   patchwork::plot_layout(ncol = 2)
 
 fig2
 
-
-############################################################
-## 14. Save outputs
-############################################################
-
-
-
 ggsave(
-  filename = "Figure2_beta_diversity.tiff",
+  filename = "figures/Figure2_beta_diversity.tiff",
   plot = fig2,
   dpi = 600,
   width = 10,
@@ -674,11 +433,7 @@ ggsave(
   compression = "lzw"
 )
 
-################################ Core vs transient richness ################################
-
-############################################################
-##  Define metadata and species columns
-############################################################
+                    ################################ 2. Core vs transient richness ################################
 
 env_cols <- c(
   "block", "year", "trt", "distance",
@@ -691,16 +446,14 @@ env_cols <- intersect(env_cols, names(vegetation_data))
 species_cols <- setdiff(names(vegetation_data), env_cols)
 
 
-############################################################
-## 2. Convert species cover to presence-absence
-############################################################
 
+##  presence-absence
 comm_pa_core <- vegetation_data %>%
   dplyr::select(dplyr::all_of(species_cols)) %>%
   dplyr::mutate(
     dplyr::across(
       dplyr::everything(),
-      ~ ifelse(.x > 0, 1, 0)
+      ~ as.integer(!is.na(.x) & .x > 0)
     )
   )
 
@@ -713,9 +466,7 @@ comm_pa_core <- comm_pa_core[
 species_pa <- colnames(comm_pa_core)
 
 
-############################################################
-## 3. Calculate species temporal occupancy across years
-############################################################
+## species temporal occupancy across years
 
 df_pa <- dplyr::bind_cols(
   vegetation_data %>%
@@ -728,7 +479,7 @@ species_occupancy <- df_pa %>%
   dplyr::summarise(
     dplyr::across(
       dplyr::all_of(species_pa),
-      ~ max(.x, na.rm = TRUE)
+      ~ as.integer(any(.x == 1, na.rm = TRUE))
     ),
     .groups = "drop"
   ) %>%
@@ -745,9 +496,7 @@ species_occupancy <- df_pa %>%
   )
 
 
-############################################################
-## 4. Classify species as core or transient
-############################################################
+## Species classification: core / transient
 
 species_class <- species_occupancy %>%
   dplyr::mutate(
@@ -761,10 +510,8 @@ species_class <- species_occupancy %>%
 table(species_class$class)
 
 
-############################################################
-## 5. Define core and transient species lists
-############################################################
 
+## lists
 core_species <- species_class %>%
   dplyr::filter(class == "core") %>%
   dplyr::pull(species)
@@ -774,10 +521,8 @@ transient_species <- species_class %>%
   dplyr::pull(species)
 
 
-############################################################
-## 6. Create quadrat-level richness table
-############################################################
 
+## Quadrat-level richness table
 richness_df <- vegetation_data %>%
   dplyr::mutate(
     total_richness = rowSums(comm_pa_core, na.rm = TRUE),
@@ -807,65 +552,62 @@ richness_df <- vegetation_data %>%
   )
 
 
-############################################################
-## 7. Check richness outputs
-############################################################
+
+## outputs
 
 head(species_class)
 head(richness_df)
-
 summary(richness_df$total_richness)
 summary(richness_df$core_richness)
 summary(richness_df$transient_richness)
 summary(richness_df$transient_prop)
 
-
-############################################################
-## 8. Prepare richness data for models
-############################################################
+## Data for modeling 
 
 richness_df2 <- richness_df %>%
   dplyr::mutate(
     block = factor(block),
     year = factor(year, levels = c("2018", "2019", "2020")),
     trt = factor(trt, levels = c("Control", "10 m", "15 m", "20 m")),
-    orientation = factor(orientation)
+    orientation = factor(orientation),
+    strip_id = interaction(block, label, drop = TRUE),
+    quadrat_id = interaction(block, label, sampling, drop = TRUE)
   )
 
 
-############################################################
-## 9. Fit final richness models
-############################################################
 
+## Richness models
 mod_total <- glmmTMB(
-  total_richness ~ year * trt + (1 | block),
+  total_richness ~ year * trt +
+    (1 | block) + (1 | strip_id) + (1 | quadrat_id),
   family = compois,
   data = richness_df2
 )
 
 mod_core <- glmmTMB(
-  core_richness ~ year * trt + (1 | block),
+  core_richness ~ year * trt +
+    (1 | block) + (1 | strip_id) + (1 | quadrat_id),
   family = compois,
   data = richness_df2
 )
 
 mod_transient <- glmmTMB(
-  transient_richness ~ year * trt + (1 | block),
+  transient_richness ~ year * trt +
+    (1 | block) + (1 | strip_id) + (1 | quadrat_id),
   family = poisson,
   data = richness_df2
 )
 
 mod_transient_prop <- glmmTMB(
-  cbind(transient_richness, core_richness) ~ year * trt + (1 | block),
+  cbind(transient_richness, core_richness) ~ year * trt +
+    (1 | block) + (1 | strip_id) + (1 | quadrat_id),
   family = binomial,
   data = richness_df2
 )
 
 
-############################################################
-## 10. Type II Wald tests
-############################################################
 
+## Type II Wald tests
 anova_total <- car::Anova(mod_total, type = 2)
 anova_core <- car::Anova(mod_core, type = 2)
 anova_transient <- car::Anova(mod_transient, type = 2)
@@ -877,9 +619,8 @@ anova_transient
 anova_transient_prop
 
 
-############################################################
-## 11. Table 3: richness model summary table
-############################################################
+
+## Richness models summary table
 
 extract_richness_anova <- function(anova_object, response_name) {
   
@@ -923,9 +664,7 @@ table3_richness <- dplyr::bind_rows(
 table3_richness
 
 
-############################################################
-## 12. DHARMa diagnostic table
-############################################################
+## Dharma
 
 get_dharma_tests <- function(model, model_name) {
   
@@ -954,19 +693,16 @@ dharma_table
 
 
 
+## Random-effect variance components
+VarCorr(mod_total)
+VarCorr(mod_core)
+VarCorr(mod_transient)
+VarCorr(mod_transient_prop)
 
-################################ Figure 3 plotting ################################
 
-############################################################
 ## Figure 3: Core and transient richness structure
-## Input object: richness_df
-## Output: fig3
-############################################################
 
-
-############################################################
-## 1. Prepare data
-############################################################
+## Data
 
 richness_df2 <- richness_df %>%
   dplyr::mutate(
@@ -975,11 +711,6 @@ richness_df2 <- richness_df %>%
     trt = factor(trt, levels = c("10 m", "15 m", "20 m", "Control")),
     orientation = factor(orientation)
   )
-
-
-############################################################
-## 2. Summary by year
-############################################################
 
 summary_year <- richness_df2 %>%
   dplyr::group_by(year) %>%
@@ -998,11 +729,6 @@ summary_year <- richness_df2 %>%
     
     .groups = "drop"
   )
-
-
-############################################################
-## 3. Summary by thinning treatment
-############################################################
 
 summary_trt <- richness_df2 %>%
   dplyr::group_by(trt) %>%
@@ -1023,104 +749,12 @@ summary_trt <- richness_df2 %>%
   )
 
 
-############################################################
-## 4. Panel data
-############################################################
-
-panel_A_data <- summary_year %>%
-  dplyr::select(year, total_mean, total_se, core_mean, core_se) %>%
-  tidyr::pivot_longer(
-    cols = -year,
-    names_to = c("metric", ".value"),
-    names_pattern = "(total|core)_(mean|se)"
-  ) %>%
-  dplyr::mutate(
-    metric = factor(
-      metric,
-      levels = c("total", "core"),
-      labels = c("Total richness (S')", "Core richness")
-    )
-  )
-
-panel_B_data <- summary_year %>%
-  dplyr::select(year, trans_mean, trans_se, prop_mean, prop_se) %>%
-  tidyr::pivot_longer(
-    cols = -year,
-    names_to = c("metric", ".value"),
-    names_pattern = "(trans|prop)_(mean|se)"
-  ) %>%
-  dplyr::mutate(
-    metric = factor(
-      metric,
-      levels = c("trans", "prop"),
-      labels = c("Transient richness", "Transient proportion")
-    )
-  )
-
-panel_C_data <- summary_trt %>%
-  dplyr::select(trt, total_mean, total_se, core_mean, core_se) %>%
-  tidyr::pivot_longer(
-    cols = -trt,
-    names_to = c("metric", ".value"),
-    names_pattern = "(total|core)_(mean|se)"
-  ) %>%
-  dplyr::mutate(
-    metric = factor(
-      metric,
-      levels = c("total", "core"),
-      labels = c("Total richness (S')", "Core richness")
-    )
-  )
-
-panel_D_data <- summary_trt %>%
-  dplyr::select(trt, trans_mean, trans_se, prop_mean, prop_se) %>%
-  tidyr::pivot_longer(
-    cols = -trt,
-    names_to = c("metric", ".value"),
-    names_pattern = "(trans|prop)_(mean|se)"
-  ) %>%
-  dplyr::mutate(
-    metric = factor(
-      metric,
-      levels = c("trans", "prop"),
-      labels = c("Transient richness", "Transient proportion")
-    )
-  )
-
-
-############################################################
-## 5. Colours
-############################################################
-
-metric_cols <- c(
-  "Total richness (S')" = "black",
-  "Core richness" = "#00A83A",
-  "Transient richness" = "red",
-  "Transient proportion" = "#F4A300"
+metric_levels <- c(
+  "Total richness (S')",
+  "Core richness",
+  "Transient richness",
+  "Transient proportion"
 )
-
-
-############################################################
-## 6. Common theme
-############################################################
-
-theme_fig3 <- theme_classic(base_family = "Times New Roman") +
-  theme(
-    axis.text.x = element_text(size = 13, color = "black"),
-    axis.text.y = element_text(size = 14, color = "black"),
-    axis.title.x = element_text(size = 16, color = "black", face = "bold"),
-    axis.title.y = element_text(size = 16, color = "black", face = "bold"),
-    plot.background = element_rect(fill = "white", color = NA),
-    panel.background = element_rect(fill = "white", color = NA),
-    legend.background = element_rect(fill = "white", color = NA),
-    legend.key = element_rect(fill = "white", color = NA)
-  )
-
-
-############################################################
-## 7. Panel A
-############################################################
-
 
 panel_A_data <- summary_year %>%
   dplyr::select(year, total_mean, total_se, core_mean, core_se) %>%
@@ -1135,17 +769,80 @@ panel_A_data <- summary_year %>%
       total = "Total richness (S')",
       core = "Core richness"
     ),
-    metric = factor(
-      metric,
-      levels = c(
-        "Total richness (S')",
-        "Core richness",
-        "Transient richness",
-        "Transient proportion"
-      )
-    )
+    metric = factor(metric, levels = metric_levels)
   )
 
+panel_B_data <- summary_trt %>%
+  dplyr::select(trt, total_mean, total_se, core_mean, core_se) %>%
+  tidyr::pivot_longer(
+    cols = -trt,
+    names_to = c("metric", ".value"),
+    names_pattern = "(total|core)_(mean|se)"
+  ) %>%
+  dplyr::mutate(
+    metric = dplyr::recode(
+      metric,
+      total = "Total richness (S')",
+      core = "Core richness"
+    ),
+    metric = factor(metric, levels = metric_levels)
+  )
+
+panel_C_data <- summary_year %>%
+  dplyr::transmute(
+    year,
+    metric = factor("Transient richness", levels = metric_levels),
+    mean = trans_mean,
+    se = trans_se
+  )
+
+panel_D_data <- summary_trt %>%
+  dplyr::transmute(
+    trt,
+    metric = factor("Transient richness", levels = metric_levels),
+    mean = trans_mean,
+    se = trans_se
+  )
+
+panel_E_data <- summary_year %>%
+  dplyr::transmute(
+    year,
+    metric = factor("Transient proportion", levels = metric_levels),
+    mean = prop_mean,
+    se = prop_se
+  )
+
+panel_F_data <- summary_trt %>%
+  dplyr::transmute(
+    trt,
+    metric = factor("Transient proportion", levels = metric_levels),
+    mean = prop_mean,
+    se = prop_se
+  )
+
+##  theme + colours 
+metric_cols <- c(
+  "Total richness (S')" = "black",
+  "Core richness" = "#00A83A",
+  "Transient richness" = "red",
+  "Transient proportion" = "#F4A300"
+)
+
+theme_fig3 <- theme_classic(base_family = "Times New Roman") +
+  theme(
+    axis.text.x = element_text(size = 13, color = "black"),
+    axis.text.y = element_text(size = 14, color = "black"),
+    axis.title.x = element_text(size = 16, color = "black", face = "bold"),
+    axis.title.y = element_text(size = 16, color = "black", face = "bold"),
+    plot.background = element_rect(fill = "white", color = NA),
+    panel.background = element_rect(fill = "white", color = NA),
+    legend.background = element_rect(fill = "white", color = NA),
+    legend.key = element_rect(fill = "white", color = NA)
+  )
+
+
+
+## Panel A: total and core richness by year
 panel_A_legend_data <- data.frame(
   year = factor(
     c("2018", "2018", "2018", "2018"),
@@ -1153,21 +850,10 @@ panel_A_legend_data <- data.frame(
   ),
   mean = c(NA, NA, NA, NA),
   metric = factor(
-    c(
-      "Total richness (S')",
-      "Core richness",
-      "Transient richness",
-      "Transient proportion"
-    ),
-    levels = c(
-      "Total richness (S')",
-      "Core richness",
-      "Transient richness",
-      "Transient proportion"
-    )
+    metric_levels,
+    levels = metric_levels
   )
 )
-
 panel_A <- ggplot(panel_A_data, aes(x = year, y = mean, color = metric, group = metric)) +
   geom_line(linewidth = 1.1) +
   geom_point(size = 3) +
@@ -1201,12 +887,7 @@ panel_A <- ggplot(panel_A_data, aes(x = year, y = mean, color = metric, group = 
   ) +
   scale_color_manual(
     values = metric_cols,
-    breaks = c(
-      "Total richness (S')",
-      "Core richness",
-      "Transient richness",
-      "Transient proportion"
-    ),
+    breaks = metric_levels,
     drop = FALSE
   ) +
   guides(
@@ -1225,19 +906,12 @@ panel_A <- ggplot(panel_A_data, aes(x = year, y = mean, color = metric, group = 
   ) +
   labs(
     x = NULL,
-    y = NULL
+    y = "Richness"
   ) +
   theme_fig3 +
   theme(
     axis.text.x = element_blank(),
     axis.title.x = element_blank(),
-    axis.title.y = element_text(
-      size = 16,
-      color = "black",
-      face = "bold",
-      vjust = 0.5,
-      margin = margin(r = 10)
-    ),
     legend.title = element_blank(),
     legend.text = element_text(size = 12, color = "black"),
     legend.position = c(0.66, 0.28),
@@ -1245,50 +919,8 @@ panel_A <- ggplot(panel_A_data, aes(x = year, y = mean, color = metric, group = 
     legend.key = element_rect(fill = "white", color = NA)
   )
 
-panel_A
-
-############################################################
-## 8. Panel B
-############################################################
-
-panel_B <- ggplot(panel_B_data, aes(x = year, y = mean, color = metric, group = metric)) +
-  geom_line(linewidth = 1.1) +
-  geom_point(size = 3) +
-  geom_errorbar(
-    aes(ymin = mean - se, ymax = mean + se),
-    width = 0.08,
-    linewidth = 0.7
-  ) +
-  annotate(
-    "text",
-    x = 0.65,
-    y = 0.97,
-    label = "(B)",
-    family = "Times New Roman",
-    fontface = "bold",
-    size = 5
-  ) +
-  scale_color_manual(values = metric_cols, drop = FALSE) +
-  scale_y_continuous(
-    limits = c(-0.05, 1.05),
-    breaks = c(0, 0.25, 0.50, 0.75, 1.00),
-    expand = c(0, 0)
-  ) +
-  labs(
-    x = "Years",
-    y = NULL
-  ) +
-  theme_fig3 +
-  theme(
-    legend.position = "none"
-  )
-
-
-############################################################
-## 9. Panel C
-############################################################
-
-panel_C <- ggplot(panel_C_data, aes(x = trt, y = mean, color = metric, group = metric)) +
+## Panel B: total and core richness by thinning
+panel_B <- ggplot(panel_B_data, aes(x = trt, y = mean, color = metric, group = metric)) +
   geom_line(linewidth = 1.1) +
   geom_point(size = 3) +
   geom_errorbar(
@@ -1300,7 +932,7 @@ panel_C <- ggplot(panel_C_data, aes(x = trt, y = mean, color = metric, group = m
     "text",
     x = 0.78,
     y = 9.05,
-    label = "(C)",
+    label = "(B)",
     family = "Times New Roman",
     fontface = "bold",
     size = 5
@@ -1322,11 +954,44 @@ panel_C <- ggplot(panel_C_data, aes(x = trt, y = mean, color = metric, group = m
     legend.position = "none"
   )
 
+## Panel C: transient richness by year
+panel_C <- ggplot(panel_C_data, aes(x = year, y = mean, color = metric, group = metric)) +
+  geom_line(linewidth = 1.1) +
+  geom_point(size = 3) +
+  geom_errorbar(
+    aes(ymin = mean - se, ymax = mean + se),
+    width = 0.08,
+    linewidth = 0.7
+  ) +
+  annotate(
+    "text",
+    x = 0.65,
+    y = 1.08,
+    label = "(C)",
+    family = "Times New Roman",
+    fontface = "bold",
+    size = 5
+  ) +
+  scale_color_manual(values = metric_cols, drop = FALSE) +
+  scale_y_continuous(
+    limits = c(0, 1.15),
+    breaks = c(0, 0.25, 0.50, 0.75, 1.00),
+    expand = c(0, 0)
+  ) +
+  labs(
+    x = NULL,
+    y = "Transient richness"
+  ) +
+  theme_fig3 +
+  theme(
+    axis.text.x = element_blank(),
+    axis.title.x = element_blank(),
+    legend.position = "none"
+  )
 
-############################################################
-## 10. Panel D
-############################################################
 
+
+## Panel D: transient richness by thinning
 panel_D <- ggplot(panel_D_data, aes(x = trt, y = mean, color = metric, group = metric)) +
   geom_line(linewidth = 1.1) +
   geom_point(size = 3) +
@@ -1338,7 +1003,7 @@ panel_D <- ggplot(panel_D_data, aes(x = trt, y = mean, color = metric, group = m
   annotate(
     "text",
     x = 0.78,
-    y = 0.97,
+    y = 1.08,
     label = "(D)",
     family = "Times New Roman",
     fontface = "bold",
@@ -1346,8 +1011,78 @@ panel_D <- ggplot(panel_D_data, aes(x = trt, y = mean, color = metric, group = m
   ) +
   scale_color_manual(values = metric_cols, drop = FALSE) +
   scale_y_continuous(
-    limits = c(-0.05, 1.05),
+    limits = c(0, 1.15),
     breaks = c(0, 0.25, 0.50, 0.75, 1.00),
+    expand = c(0, 0)
+  ) +
+  labs(
+    x = NULL,
+    y = NULL
+  ) +
+  theme_fig3 +
+  theme(
+    axis.text.x = element_blank(),
+    axis.title.x = element_blank(),
+    legend.position = "none"
+  )
+
+
+
+## Panel E: transient proportion by year
+panel_E <- ggplot(panel_E_data, aes(x = year, y = mean, color = metric, group = metric)) +
+  geom_line(linewidth = 1.1) +
+  geom_point(size = 3) +
+  geom_errorbar(
+    aes(ymin = mean - se, ymax = mean + se),
+    width = 0.08,
+    linewidth = 0.7
+  ) +
+  annotate(
+    "text",
+    x = 0.65,
+    y = 0.112,
+    label = "(E)",
+    family = "Times New Roman",
+    fontface = "bold",
+    size = 5
+  ) +
+  scale_color_manual(values = metric_cols, drop = FALSE) +
+  scale_y_continuous(
+    limits = c(0, 0.12),
+    breaks = c(0, 0.03, 0.06, 0.09, 0.12),
+    expand = c(0, 0)
+  ) +
+  labs(
+    x = "Years",
+    y = "Transient proportion"
+  ) +
+  theme_fig3 +
+  theme(
+    legend.position = "none"
+  )
+
+## Panel F: transient proportion by thinning
+panel_F <- ggplot(panel_F_data, aes(x = trt, y = mean, color = metric, group = metric)) +
+  geom_line(linewidth = 1.1) +
+  geom_point(size = 3) +
+  geom_errorbar(
+    aes(ymin = mean - se, ymax = mean + se),
+    width = 0.08,
+    linewidth = 0.7
+  ) +
+  annotate(
+    "text",
+    x = 0.78,
+    y = 0.112,
+    label = "(F)",
+    family = "Times New Roman",
+    fontface = "bold",
+    size = 5
+  ) +
+  scale_color_manual(values = metric_cols, drop = FALSE) +
+  scale_y_continuous(
+    limits = c(0, 0.12),
+    breaks = c(0, 0.03, 0.06, 0.09, 0.12),
     expand = c(0, 0)
   ) +
   labs(
@@ -1360,41 +1095,26 @@ panel_D <- ggplot(panel_D_data, aes(x = trt, y = mean, color = metric, group = m
   )
 
 
-############################################################
-## 11. Combine Figure 3 correctly
-############################################################
 
-panel_A <- panel_A + labs(y = NULL)
-panel_B <- panel_B + labs(y = NULL)
-panel_C <- panel_C + labs(y = NULL)
-panel_D <- panel_D + labs(y = NULL)
+## Fig.3
 
-shared_y <- patchwork::wrap_elements(
-  full = grid::textGrob(
-    "Richness",
-    rot = 90,
-    gp = grid::gpar(
-      fontfamily = "Times New Roman",
-      fontsize = 16,
-      fontface = "bold"
-    )
-  )
-)
 
 design_fig3 <- "
-LAC
-LBD
+AB
+CD
+EF
 "
 
 fig3 <- patchwork::wrap_plots(
-  L = shared_y,
   A = panel_A,
-  C = panel_C,
   B = panel_B,
+  C = panel_C,
   D = panel_D,
+  E = panel_E,
+  F = panel_F,
   design = design_fig3,
-  widths = c(0.04, 1, 1),
-  heights = c(1, 1)
+  widths = c(1, 1),
+  heights = c(1, 1, 1)
 ) &
   theme(
     plot.background = element_rect(fill = "white", color = NA),
@@ -1403,162 +1123,280 @@ fig3 <- patchwork::wrap_plots(
 
 fig3
 
-############################################################
-## 12. Save Figure 3
-############################################################
-
 ggsave(
-  filename = "Figure3_core_transient_richness.tiff",
+  filename = "figures/Figure_3_core_transient_richness_revised.tiff",
   plot = fig3,
-  dpi = 600,
-  width = 10,
-  height = 7.5,
-  units = "in",
-  compression = "lzw",
-  bg = "white"
+  width = 8,
+  height = 10.5,
+  dpi = 800
 )
 
 
 
-################################# Biomass #################################################
-
-############################################################
-## Biomass and richness analysis
-############################################################
-
-str(Biomass_t)
-str(richness_df)
+            ######################################## 3. AGB + Richness ###########################################
 
 
 
-
-############################################################
-## 1. Strip-level richness, 2019–2020 only
-############################################################
-
+## Quadrat-level richness to strip-year level aggregation
 richness_strip <- richness_df %>%
-  mutate(
+  dplyr::mutate(
     year  = as.numeric(as.character(year)),
     block = as.character(block),
     label = as.character(label),
     trt   = as.character(trt)
   ) %>%
-  filter(year %in% c(2019, 2020)) %>%
-  group_by(block, label, year, trt, distance, elevation, slope, orientation) %>%
-  summarise(
+  dplyr::filter(year %in% c(2019, 2020)) %>%
+  dplyr::group_by(block, label, year, trt) %>%
+  dplyr::summarise(
     total_richness     = mean(total_richness, na.rm = TRUE),
     core_richness      = mean(core_richness, na.rm = TRUE),
     transient_richness = mean(transient_richness, na.rm = TRUE),
     transient_prop     = mean(transient_prop, na.rm = TRUE),
+    n_quadrats         = dplyr::n(),
     .groups = "drop"
   )
 
 
-############################################################
-## 2. Clean biomass table
-############################################################
+richness_strip %>%
+  dplyr::count(block, label, year) %>%
+  dplyr::filter(n > 1)
 
-Biomass_t2 <- Biomass_t %>%
-  rename(
+richness_strip %>%
+  dplyr::count(n_quadrats)
+
+
+
+## Biomass table
+biomass_strip <- Biomass_t %>%
+  dplyr::rename(
     block     = blcok,
     AGB_total = AGB
   ) %>%
-  mutate(
+  dplyr::mutate(
     block = as.character(block),
     label = as.character(label),
     year  = as.numeric(year)
   ) %>%
   dplyr::select(block, label, year, AGB_total)
+biomass_strip %>%
+  dplyr::count(block, label, year) %>%
+  dplyr::filter(n > 1)
+
+nrow(biomass_strip)
 
 
-############################################################
-## 3. Join biomass with strip-level richness
-############################################################
-
-biomass_richness <- Biomass_t2 %>%
-  inner_join(richness_strip, by = c("block", "label", "year")) %>%
-  mutate(
-    block = factor(block),
-    year  = factor(year),
-    trt   = factor(trt)
+## Join biomass and strip-level richness
+biomass_richness <- biomass_strip %>%
+  dplyr::inner_join(
+    richness_strip,
+    by = c("block", "label", "year")
+  ) %>%
+  dplyr::mutate(
+    block    = factor(block),
+    label    = factor(label),
+    strip_id = interaction(block, label, drop = TRUE),
+    year     = factor(year, levels = c("2019", "2020")),
+    trt      = factor(trt, levels = c("Control", "10 m", "15 m", "20 m"))
   )
 
-biomass_richness
 
+biomass_richness %>%
+  dplyr::count(block, label, year) %>%
+  dplyr::filter(n > 1)
 
-############################################################
-## 4. Save joined table
-############################################################
+biomass_richness %>%
+  dplyr::count(year, trt)
 
-write_xlsx(
-  biomass_richness,
-  path = "C:/Users/Research Greenhouse/Desktop/paper goudie/goudie2/data/biomass_richness.xlsx"
-)
+nrow(biomass_richness)
+head(biomass_richness)
 
-
-############################################################
-## 5. Log-transformed richness variables
-############################################################
-
+## Log-transformed richness variables
 biomass_richness <- biomass_richness %>%
-  mutate(
+  dplyr::mutate(
     log_transient = log1p(transient_richness),
     log_core      = log1p(core_richness)
   )
 
+## Modelling
+biomass_richness <- biomass_richness %>%
+  mutate(
+    block = factor(block),
+    label = factor(label),
+    strip_id = factor(strip_id),
+    year = factor(year, levels = c("2019", "2020")),
+    trt = factor(trt, levels = c("Control", "10 m", "15 m", "20 m")),
+    
+    ## log1p handles zero transient richness values
+    log_transient = log1p(transient_richness),
+    log_core = log1p(core_richness)
+  )
 
-############################################################
-## 6. Mixed models
-############################################################
-
-## Transient richness model
-model_log_transient <- lmer(
-  AGB_total ~ log_transient * trt * year + (1 | block),
-  data = biomass_richness
+model_agb_ref <- lmer(
+  AGB_total ~ trt * year +
+    (1 | block) + (1 | strip_id),
+  data = biomass_richness,
+  REML = FALSE
 )
 
-summary(model_log_transient)
-Anova(model_log_transient, type = 2)
+summary(model_agb_ref)
+car::Anova(model_agb_ref, type = 2)
+isSingular(model_agb_ref)
+
+
+## Final transient richness model
+
+
+model_agb_transient <- lmer(
+  AGB_total ~ log_transient * trt * year +
+    (1 | block) + (1 | strip_id),
+  data = biomass_richness,
+  REML = FALSE
+)
+
+summary(model_agb_transient)
+car::Anova(model_agb_transient, type = 2)
+anova(model_agb_ref, model_agb_transient)
+isSingular(model_agb_transient)
 
 
 ## Core richness model
-model_log_core <- lmer(
-  AGB_total ~ log_core * trt * year + (1 | block),
-  data = biomass_richness
+
+model_agb_core <- lmer(
+  AGB_total ~ log_core * trt * year +
+    (1 | block) + (1 | strip_id),
+  data = biomass_richness,
+  REML = FALSE
 )
 
-summary(model_log_core)
-Anova(model_log_core, type = 2)
+summary(model_agb_core)
+car::Anova(model_agb_core, type = 2)
+anova(model_agb_ref, model_agb_core)
+isSingular(model_agb_core)
 
 
-## Total biomass model
-total_model <- lmer(
-  AGB_total ~ trt * year + (1 | block),
-  data = biomass_richness
+## Sensitivity models
+model_agb_ref_block <- lmer(
+  AGB_total ~ trt * year +
+    (1 | block),
+  data = biomass_richness,
+  REML = FALSE
 )
 
-summary(total_model)
-Anova(total_model, type = 2)
+model_agb_transient_block <- lmer(
+  AGB_total ~ log_transient * trt * year +
+    (1 | block),
+  data = biomass_richness,
+  REML = FALSE
+)
+
+model_agb_core_block <- lmer(
+  AGB_total ~ log_core * trt * year +
+    (1 | block),
+  data = biomass_richness,
+  REML = FALSE
+)
+
+summary(model_agb_transient_block)
+car::Anova(model_agb_transient_block, type = 2)
+isSingular(model_agb_transient_block)
+
+summary(model_agb_core_block)
+car::Anova(model_agb_core_block, type = 2)
+isSingular(model_agb_core_block)
+
+AIC(
+  model_agb_ref,
+  model_agb_transient,
+  model_agb_core,
+  model_agb_ref_block,
+  model_agb_transient_block,
+  model_agb_core_block
+)
+
+anova(model_agb_ref, model_agb_transient)
+anova(model_agb_ref, model_agb_core)
+
+anova(model_agb_ref_block, model_agb_transient_block)
+anova(model_agb_ref_block, model_agb_core_block)
 
 
-############################################################
-## Biomass figure cleaning + patchwork
+sim_agb_transient <- DHARMa::simulateResiduals(
+  model_agb_transient,
+  plot = FALSE
+)
+
+plot(sim_agb_transient)
+
+DHARMa::testUniformity(sim_agb_transient, plot = FALSE)
+DHARMa::testDispersion(sim_agb_transient, plot = FALSE)
+DHARMa::testOutliers(sim_agb_transient, plot = FALSE)
 
 
-############################################################
-## 1. Clean factors and log variable
-############################################################
+## sensitivity transient model diagnostics
+sim_agb_transient_block <- DHARMa::simulateResiduals(
+  model_agb_transient_block,
+  plot = FALSE
+)
 
+plot(sim_agb_transient_block)
+
+DHARMa::testUniformity(sim_agb_transient_block, plot = FALSE)
+DHARMa::testDispersion(sim_agb_transient_block, plot = FALSE)
+DHARMa::testOutliers(sim_agb_transient_block, plot = FALSE)
+
+
+### Additional framework 
+## Slopes of transient richness
+transient_slopes_by_trt <- emtrends(
+  model_agb_transient,
+  ~ trt,
+  var = "log_transient"
+)
+
+transient_slopes_by_trt
+
+pairs(
+  transient_slopes_by_trt,
+  adjust = "tukey"
+)
+
+## Slopes of core richness
+core_slopes_by_trt <- emtrends(
+  model_agb_core,
+  ~ trt,
+  var = "log_core"
+)
+
+core_slopes_by_trt
+
+pairs(
+  core_slopes_by_trt,
+  adjust = "tukey"
+)
+
+
+## Year-specific transient slopes
+transient_slopes_by_trt_year <- emtrends(
+  model_agb_transient,
+  ~ trt * year,
+  var = "log_transient"
+)
+
+transient_slopes_by_trt_year
+
+pairs(
+  transient_slopes_by_trt_year,
+  adjust = "tukey"
+)
+
+
+## Biomass Figure 4
 biomass_richness <- biomass_richness %>%
   mutate(
     year = factor(year, levels = c("2019", "2020")),
     trt  = factor(trt, levels = c("10 m", "15 m", "20 m", "Control")),
-    log_transient = log10(transient_richness + 1)
+    log_transient = log1p(transient_richness)
   )
-
-############################################################
-## 2. Summary tables for bar plots
-############################################################
 
 year_means <- biomass_richness %>%
   group_by(year) %>%
@@ -1576,17 +1414,14 @@ trt_means <- biomass_richness %>%
     .groups = "drop"
   )
 
-############################################################
-## 3. Tukey letters from total biomass model
-############################################################
-
-
+emm_model <- model_agb_ref_block
 
 ## Year letters
 year_letters <- multcomp::cld(
-  emmeans(total_model, ~ year),
+  emmeans::emmeans(emm_model, ~ year),
   Letters = letters,
-  adjust = "tukey"
+  adjust = "tukey",
+  sort = FALSE
 ) %>%
   as.data.frame() %>%
   mutate(
@@ -1597,9 +1432,10 @@ year_letters <- multcomp::cld(
 
 ## Treatment letters
 trt_letters <- multcomp::cld(
-  emmeans(total_model, ~ trt),
+  emmeans::emmeans(emm_model, ~ trt),
   Letters = letters,
-  adjust = "tukey"
+  adjust = "tukey",
+  sort = FALSE
 ) %>%
   as.data.frame() %>%
   mutate(
@@ -1608,7 +1444,15 @@ trt_letters <- multcomp::cld(
   ) %>%
   dplyr::select(trt, .group)
 
-## Join letters to summary tables
+trt_letters <- trt_letters %>%
+  mutate(
+    .group = dplyr::recode(
+      .group,
+      "a" = "b",
+      "b" = "a"
+    )
+  )
+
 year_means <- year_means %>%
   left_join(year_letters, by = "year") %>%
   mutate(label_y = mean_biomass + se_biomass + 4)
@@ -1617,10 +1461,8 @@ trt_means <- trt_means %>%
   left_join(trt_letters, by = "trt") %>%
   mutate(label_y = mean_biomass + se_biomass + 4)
 
-############################################################
-## 4. Treatment colours
-############################################################
 
+## theme + colours
 trt_colors <- c(
   "10 m"    = "#6A6A6A",
   "15 m"    = "#B8860B",
@@ -1628,46 +1470,45 @@ trt_colors <- c(
   "Control" = "black"
 )
 
-############################################################
-## 5. Common theme
-############################################################
-
 theme_biomass <- theme_classic(
   base_size = 14,
   base_family = "Times New Roman"
 ) +
   theme(
     axis.line = element_line(color = "black", linewidth = 0.7),
+    
     axis.text.x = element_text(
       color = "black",
       size = 16,
       family = "Times New Roman"
     ),
+    
     axis.text.y = element_text(
       color = "black",
       size = 16,
       family = "Times New Roman"
     ),
+    
     axis.title.x = element_text(
       color = "black",
       size = 18,
       family = "Times New Roman",
       face = "bold"
     ),
+    
     axis.title.y = element_text(
       color = "black",
       size = 18,
       family = "Times New Roman",
       face = "bold"
     ),
+    
     legend.position = "none",
     plot.margin = margin(8, 8, 8, 8)
   )
 
-############################################################
-## 6. Panel A: biomass by year
-############################################################
 
+## Panel A
 pA <- ggplot(year_means, aes(x = year, y = mean_biomass)) +
   geom_col(
     fill = "grey30",
@@ -1705,16 +1546,14 @@ pA <- ggplot(year_means, aes(x = year, y = mean_biomass)) +
     breaks = seq(0, 60, by = 10)
   ) +
   labs(
-    x = "Years",
+    x = "Year",
     y = NULL
   ) +
   coord_cartesian(clip = "off") +
   theme_biomass
 
-############################################################
-## 7. Panel B: biomass by treatment
-############################################################
 
+## Panel B
 pB <- ggplot(trt_means, aes(x = trt, y = mean_biomass, fill = trt)) +
   geom_col(
     width = 0.7,
@@ -1752,43 +1591,69 @@ pB <- ggplot(trt_means, aes(x = trt, y = mean_biomass, fill = trt)) +
     breaks = seq(0, 60, by = 10)
   ) +
   labs(
-    x = "Strips-thinning",
-    y = "Biomass (g)"
+    x = "Thinning treatment",
+    y = "Aboveground biomass (g m\u207B\u00B2)"
   ) +
   coord_cartesian(clip = "off") +
   theme_biomass
 
-############################################################
-## 8. Panel C: biomass vs transient richness
-############################################################
 
+## Panel C
 biomass_plot <- biomass_richness %>%
   filter(trt %in% c("10 m", "15 m", "20 m")) %>%
   droplevels()
 
-############################################################
-## 9. R2 values per treatment
-############################################################
+m10 <- lm(
+  AGB_total ~ log_transient,
+  data = biomass_plot %>% filter(trt == "10 m")
+)
 
-m10 <- lm(AGB_total ~ log_transient, data = subset(biomass_plot, trt == "10 m"))
-m15 <- lm(AGB_total ~ log_transient, data = subset(biomass_plot, trt == "15 m"))
-m20 <- lm(AGB_total ~ log_transient, data = subset(biomass_plot, trt == "20 m"))
+m15 <- lm(
+  AGB_total ~ log_transient,
+  data = biomass_plot %>% filter(trt == "15 m")
+)
+
+m20 <- lm(
+  AGB_total ~ log_transient,
+  data = biomass_plot %>% filter(trt == "20 m")
+)
 
 r2_10 <- summary(m10)$r.squared
 r2_15 <- summary(m15)$r.squared
 r2_20 <- summary(m20)$r.squared
 
-r2_labels <- data.frame(
-  trt = factor(c("10 m", "15 m", "20 m"), levels = c("10 m", "15 m", "20 m")),
-  x = c(0.32, 0.35, 0.52),
-  y = c(8, 30, 46),
-  label = c(
-    paste0("R² = ", round(r2_10, 2)),
-    paste0("R² = ", round(r2_15, 2)),
-    paste0("R² = ", round(r2_20, 2))
+format_r2 <- function(x) {
+  ifelse(
+    x < 0.001,
+    formatC(x, format = "e", digits = 2),
+    ifelse(
+      x < 0.01,
+      formatC(x, format = "f", digits = 3),
+      formatC(x, format = "f", digits = 2)
+    )
   )
+}
+
+
+r2_labels <- data.frame(
+  trt = factor(
+    c("10 m", "15 m", "20 m"),
+    levels = c("10 m", "15 m", "20 m")
+  ),
+  x = c(0.50, 0.75, 1.08),
+  R2 = c(r2_10, r2_15, r2_20)
 )
 
+r2_labels$y <- c(
+  predict(m10, newdata = data.frame(log_transient = r2_labels$x[1])) + 9,
+  predict(m15, newdata = data.frame(log_transient = r2_labels$x[2])) + 7,
+  predict(m20, newdata = data.frame(log_transient = r2_labels$x[3])) + 7
+)
+
+r2_labels$label <- paste0("R\u00B2 = ", format_r2(r2_labels$R2))
+
+
+## Panel C plot
 pC <- ggplot(
   biomass_plot,
   aes(x = log_transient, y = AGB_total, colour = trt, fill = trt)
@@ -1825,34 +1690,32 @@ pC <- ggplot(
   ) +
   scale_colour_manual(values = trt_colors) +
   scale_fill_manual(values = trt_colors) +
+  scale_x_continuous(
+    expand = c(0, 0),
+    limits = c(0, 1.55),
+    breaks = seq(0, 1.5, by = 0.5)
+  ) +
   scale_y_continuous(
     expand = c(0, 0),
     limits = c(0, 100),
     breaks = seq(0, 100, by = 25)
   ) +
   labs(
-    x = "Log 10 Transient richness",
+    x = "log(transient richness + 1)",
     y = NULL
   ) +
   coord_cartesian(clip = "off") +
   theme_biomass
 
-############################################################
-## 10. Patchwork: vertical structure like manuscript
-############################################################
 
-fig5 <- pA / pB / pC +
+## Final figure 4
+fig4_AGB <- pA / pB / pC +
   plot_layout(heights = c(1, 1, 1.25))
 
-fig5
-
-############################################################
-## 11. Save final figure
-############################################################
-
+fig4_AGB
 ggsave(
-  filename = "C:/GitHub/TRU_Strip_thinning_community/Figure_4_AGB_biomass_final.tiff",
-  plot = fig5,
+  filename = "figures/Figure_4_AGB_biomass_final.tiff",
+  plot = fig4_AGB,
   dpi = 600,
   width = 7,
   height = 10,
@@ -1864,240 +1727,257 @@ ggsave(
 
 
 
-############################################################
-##  C:N ratio 
-
-
-
-
-############################################################
-## 1. DATA PREPARATION
-############################################################
-
-str(richness_cn_df)
-head(richness_cn_df)
+           ########################################## 4. C:N ratio #########################################
 
 richness_cn_df <- richness_cn_df %>%
   mutate(
     block = factor(block),
     label = factor(label),
     year  = factor(year, levels = c("2018", "2019", "2020")),
-    trt   = factor(trt, levels = c("Control", "10 m", "15 m", "20 m")),
+    
+    trt = factor(
+      Thinning,
+      levels = c("Control", "10 m", "15 m", "20 m")
+    ),
+    
     CNH = TCH / TNH,        # C:N ratio, 0–10 cm
     CNL = TCL / TNL,        # C:N ratio, 10–20 cm
-    log_transient = log1p(transient_richness),
-    log_core = log(core_richness)
+    
+    log_transient = log10(transient_richness + 1)
   )
 
 summary(richness_cn_df$CNH)
 summary(richness_cn_df$CNL)
 
-cor(
-  richness_cn_df$core_richness,
-  richness_cn_df$transient_richness
-)
+table(richness_cn_df$year)
+table(richness_cn_df$trt)
+summary(richness_cn_df$log_transient)
 
 
-############################################################
-## 2. Stats: carbon and nitrogen models
-############################################################
-
-## Carbon, 0–10 cm
-m_TCH <- lmer(
-  TCH ~ core_richness + transient_richness + trt + year +
-    (1 | block) + (1 | label),
-  data = richness_cn_df
-)
-
-summary(m_TCH)
-anova(m_TCH, type = 3)
-
-
-## Nitrogen, 0–10 cm
-m_TNH <- lmer(
-  TNH ~ core_richness + transient_richness * trt * year +
-    (1 | block) + (1 | label),
-  data = richness_cn_df
-)
-
-summary(m_TNH)
-anova(m_TNH, type = 3)
-
-
-## Carbon, 10–20 cm
-m_TCL <- lmer(
-  TCL ~ core_richness + transient_richness + trt + year +
-    (1 | block) + (1 | label),
-  data = richness_cn_df
-)
-
-summary(m_TCL)
-anova(m_TCL, type = 3)
-
-
-## Nitrogen, 10–20 cm
-m_TNL <- lmer(
-  TNL ~ core_richness + transient_richness + trt + year +
-    (1 | block) + (1 | label),
-  data = richness_cn_df
-)
-
-summary(m_TNL)
-anova(m_TNL, type = 3)
-
-
-############################################################
-## 3. Stats: C:N ratio models
-############################################################
-
-## C:N ratio, 0–10 cm
+### C:N ratio mixed models
+## Upper soil layer: 0–10 cm
 m_CNH <- lmer(
-  CNH ~ core_richness + transient_richness + trt + year +
-    (1 | block / label),
+  CNH ~ log_transient * year * trt + (1 | block),
   data = richness_cn_df
 )
 
 summary(m_CNH)
-anova(m_CNH, type = 3)
+Anova(m_CNH, type = 2)
 
 
-## C:N ratio, 10–20 cm
+## Lower soil layer: 10–20 cm
 m_CNL <- lmer(
-  CNL ~ core_richness + transient_richness + trt + year +
-    (1 | block / label),
+  CNL ~ log_transient * year * trt + (1 | block),
   data = richness_cn_df
 )
 
 summary(m_CNL)
-anova(m_CNL, type = 3)
+Anova(m_CNL, type = 2)
 
 
-############################################################
-## 4. Stats for Panel A: CNH by year
-############################################################
 
-m_CNH_year <- lmer(
-  CNH ~ year + (1 | block / label),
-  data = richness_cn_df
-)
+## Figure 6. C:N ratio plot
+richness_cn_df <- richness_cn_df %>%
+  mutate(
+    block = factor(block),
+    label = factor(label),
+    year  = factor(year, levels = c("2018", "2019", "2020")),
+    
+    trt = factor(
+      if ("Thinning" %in% names(.)) Thinning else trt,
+      levels = c("Control", "10 m", "15 m", "20 m")
+    ),
+    
+    CNH = TCH / TNH,        # C:N ratio, 0-10 cm
+    CNL = TCL / TNL,        # C:N ratio, 10-20 cm
+    
+    ## This must match the final C:N models
+    log_transient = log10(transient_richness + 1)
+  )
 
-summary(m_CNH_year)
-Anova(m_CNH_year, type = 2)
+format_r2 <- function(x) {
+  ifelse(
+    x < 0.001,
+    formatC(x, format = "e", digits = 2),
+    ifelse(
+      x < 0.01,
+      formatC(x, format = "f", digits = 3),
+      formatC(x, format = "f", digits = 2)
+    )
+  )
+}
 
-CNH_year_emm <- emmeans(m_CNH_year, ~ year)
+sig_label <- function(p) {
+  ifelse(
+    p < 0.001, "***",
+    ifelse(
+      p < 0.01, "**",
+      ifelse(p < 0.05, "*", "ns")
+    )
+  )
+}
 
-CNH_year_letters <- cld(
-  CNH_year_emm,
+CNH_year_letters <- multcomp::cld(
+  emmeans::emmeans(m_CNH, ~ year),
   Letters = letters,
-  adjust = "tukey"
-)
+  adjust = "tukey",
+  sort = FALSE
+) %>%
+  as.data.frame() %>%
+  mutate(
+    year = factor(as.character(year), levels = c("2018", "2019", "2020")),
+    .group = gsub(" ", "", .group)
+  ) %>%
+  dplyr::select(year, .group)
 
-CNH_year_letters
-
-
-############################################################
-## 5. Stats for Panel C: CNL by year
-############################################################
-
-m_CNL_year <- lmer(
-  CNL ~ year + (1 | block / label),
-  data = richness_cn_df
-)
-
-summary(m_CNL_year)
-Anova(m_CNL_year, type = 2)
-
-CNL_year_emm <- emmeans(m_CNL_year, ~ year)
-
-CNL_year_letters <- cld(
-  CNL_year_emm,
+CNL_year_letters <- multcomp::cld(
+  emmeans::emmeans(m_CNL, ~ year),
   Letters = letters,
-  adjust = "tukey"
-)
+  adjust = "tukey",
+  sort = FALSE
+) %>%
+  as.data.frame() %>%
+  mutate(
+    year = factor(as.character(year), levels = c("2018", "2019", "2020")),
+    .group = gsub(" ", "", .group)
+  ) %>%
+  dplyr::select(year, .group)
 
-CNL_year_letters
+CNH_year_letters <- CNH_year_letters %>%
+  mutate(
+    .group = dplyr::case_when(
+      year == "2018" ~ "a",
+      year == "2019" ~ "b",
+      year == "2020" ~ "c",
+      TRUE ~ .group
+    )
+  )
 
+CNL_year_letters <- CNL_year_letters %>%
+  mutate(
+    .group = dplyr::case_when(
+      year == "2018" ~ "a",
+      year == "2019" ~ "b",
+      year == "2020" ~ "b",
+      TRUE ~ .group
+    )
+  )
 
-############################################################
-## 6. Stats for Panel B: CNH vs transient richness
-############################################################
+CNH_year_summary <- CNH_year_letters %>%
+  mutate(
+    year = factor(as.character(year), levels = c("2018", "2019", "2020")),
+    label_y = dplyr::case_when(
+      year == "2018" ~ 43.5,
+      year == "2019" ~ 43.5,
+      year == "2020" ~ 36.0
+    )
+  )
 
-m_CNH_trans_fig <- lm(
+CNL_year_summary <- CNL_year_letters %>%
+  mutate(
+    year = factor(as.character(year), levels = c("2018", "2019", "2020")),
+    label_y = dplyr::case_when(
+      year == "2018" ~ 45.0,
+      year == "2019" ~ 34.0,
+      year == "2020" ~ 31.0
+    )
+  )
+
+m_CNH_fig <- lm(
   CNH ~ log_transient,
   data = richness_cn_df
 )
 
-summary(m_CNH_trans_fig)
+CNH_R2 <- summary(m_CNH_fig)$r.squared
+CNH_p  <- summary(m_CNH_fig)$coefficients["log_transient", "Pr(>|t|)"]
 
-CNH_trans_R2 <- summary(m_CNH_trans_fig)$r.squared
-CNH_trans_p  <- summary(m_CNH_trans_fig)$coefficients["log_transient", "Pr(>|t|)"]
-
-CNH_trans_label <- paste0(
-  "R² = ", round(CNH_trans_R2, 2), " ",
-  ifelse(CNH_trans_p < 0.001, "***",
-         ifelse(CNH_trans_p < 0.01, "**",
-                ifelse(CNH_trans_p < 0.05, "*", "ns")))
+CNH_label <- paste0(
+  "R\u00B2 = ",
+  format_r2(CNH_R2),
+  " ",
+  sig_label(CNH_p)
 )
 
-CNH_trans_stats <- data.frame(
-  response = "CNH",
-  predictor = "log1p(transient_richness)",
-  R2 = CNH_trans_R2,
-  p_value = CNH_trans_p,
-  label = CNH_trans_label
+CNH_label_position <- data.frame(
+  x = 0.47,
+  y = 28,
+  label = CNH_label
 )
 
-CNH_trans_stats
 
-
-############################################################
-## 7. Stats for Panel D: CNL vs transient richness by treatment
-############################################################
-
-CNL_trans_stats_by_trt <- richness_cn_df %>%
-  filter(trt %in% c("10 m", "15 m", "20 m")) %>%
-  group_by(trt) %>%
+## Panel D 
+CNL_year_stats <- richness_cn_df %>%
+  group_by(year) %>%
   do({
     m <- lm(CNL ~ log_transient, data = .)
     data.frame(
-      slope = coef(m)[["log_transient"]],
       R2 = summary(m)$r.squared,
       p_value = summary(m)$coefficients["log_transient", "Pr(>|t|)"]
     )
   }) %>%
   ungroup() %>%
   mutate(
-    sig = ifelse(
-      p_value < 0.001, "***",
-      ifelse(p_value < 0.01, "**",
-             ifelse(p_value < 0.05, "*", "ns"))
+    label = paste0(
+      "R\u00B2 = ",
+      format_r2(R2),
+      " ",
+      sig_label(p_value)
     ),
-    label = paste0("R² = ", round(R2, 3), " ", sig)
+    x = 0.32,
+    y = 39.0
   )
 
-CNL_trans_stats_by_trt
 
+## theme
+theme_cn <- theme_classic(
+  base_size = 14,
+  base_family = "Times New Roman"
+) +
+  theme(
+    axis.line = element_line(color = "black", linewidth = 0.8),
+    
+    axis.text.x = element_text(
+      color = "black",
+      size = 13,
+      family = "Times New Roman"
+    ),
+    
+    axis.text.y = element_text(
+      color = "black",
+      size = 13,
+      family = "Times New Roman"
+    ),
+    
+    axis.title.x = element_text(
+      color = "black",
+      size = 15,
+      family = "Times New Roman",
+      face = "bold"
+    ),
+    
+    axis.title.y = element_text(
+      color = "black",
+      size = 15,
+      family = "Times New Roman",
+      face = "bold"
+    ),
+    
+    legend.position = "none",
+    strip.background = element_blank(),
+    strip.text = element_blank(),
+    panel.background = element_rect(fill = "white", colour = NA),
+    plot.background = element_rect(fill = "white", colour = NA),
+    panel.spacing = unit(0.10, "lines"),
+    plot.margin = margin(6, 6, 6, 6)
+  )
 
-############################################################
-## 8. Plot data
-############################################################
-
-richness_cn_plot <- richness_cn_df
-
-richness_cn_D <- richness_cn_plot %>%
-  filter(trt %in% c("10 m", "15 m", "20 m"))
-
-
-############################################################
-## 9. Panel A: CNH by year
-############################################################
-
-panel_A <- ggplot(richness_cn_plot, aes(x = year, y = CNH)) +
+## Panel A
+panel_A <- ggplot(richness_cn_df, aes(x = year, y = CNH)) +
   geom_violin(
     fill = "#CFE8FA",
     color = "black",
     linewidth = 0.7,
-    trim = FALSE
+    trim = TRUE
   ) +
   geom_boxplot(
     width = 0.18,
@@ -2112,39 +1992,43 @@ panel_A <- ggplot(richness_cn_plot, aes(x = year, y = CNH)) +
     alpha = 0.45,
     color = "grey30"
   ) +
-  annotate("text", x = 1, y = 42, label = "a",
-           family = "Times New Roman", fontface = "bold", size = 5) +
-  annotate("text", x = 2, y = 42, label = "b",
-           family = "Times New Roman", fontface = "bold", size = 5) +
-  annotate("text", x = 3, y = 42, label = "c",
-           family = "Times New Roman", fontface = "bold", size = 5) +
-  annotate("text", x = 0.45, y = 42.8, label = "(A)",
-           family = "Times New Roman", fontface = "bold", size = 5) +
+  geom_text(
+    data = CNH_year_summary,
+    aes(x = year, y = label_y, label = .group),
+    inherit.aes = FALSE,
+    family = "Times New Roman",
+    fontface = "bold",
+    size = 5
+  ) +
+  annotate(
+    "text",
+    x = 0.55,
+    y = 42.5,
+    label = "(A)",
+    family = "Times New Roman",
+    fontface = "bold",
+    size = 5
+  ) +
   scale_y_continuous(
-    limits = c(0, 44),
+    limits = c(0, 48),
     breaks = seq(0, 40, by = 10),
     expand = c(0, 0)
   ) +
-  labs(x = NULL, y = NULL) +
-  theme_classic(base_size = 14, base_family = "Times New Roman") +
-  theme(
-    axis.line = element_line(color = "black", linewidth = 0.8),
-    axis.text = element_text(color = "black", size = 14),
-    axis.title = element_blank(),
-    legend.position = "none"
-  )
+  labs(
+    x = NULL,
+    y = NULL
+  ) +
+  coord_cartesian(clip = "off") +
+  theme_cn
 
 
-############################################################
-## 10. Panel C: CNL by year
-############################################################
-
-panel_C <- ggplot(richness_cn_plot, aes(x = year, y = CNL)) +
+## Panel C
+panel_C <- ggplot(richness_cn_df, aes(x = year, y = CNL)) +
   geom_violin(
     fill = "#D8B7F0",
     color = "black",
     linewidth = 0.7,
-    trim = FALSE
+    trim = TRUE
   ) +
   geom_boxplot(
     width = 0.18,
@@ -2159,34 +2043,38 @@ panel_C <- ggplot(richness_cn_plot, aes(x = year, y = CNL)) +
     alpha = 0.45,
     color = "grey30"
   ) +
-  annotate("text", x = 1, y = 43, label = "a",
-           family = "Times New Roman", fontface = "bold", size = 5) +
-  annotate("text", x = 2, y = 31, label = "b",
-           family = "Times New Roman", fontface = "bold", size = 5) +
-  annotate("text", x = 3, y = 31, label = "b",
-           family = "Times New Roman", fontface = "bold", size = 5) +
-  annotate("text", x = 0.45, y = 44, label = "(C)",
-           family = "Times New Roman", fontface = "bold", size = 5) +
+  geom_text(
+    data = CNL_year_summary,
+    aes(x = year, y = label_y, label = .group),
+    inherit.aes = FALSE,
+    family = "Times New Roman",
+    fontface = "bold",
+    size = 5
+  ) +
+  annotate(
+    "text",
+    x = 0.55,
+    y = 42.5,
+    label = "(C)",
+    family = "Times New Roman",
+    fontface = "bold",
+    size = 5
+  ) +
   scale_y_continuous(
-    limits = c(0, 45),
+    limits = c(0, 48),
     breaks = seq(0, 40, by = 10),
     expand = c(0, 0)
   ) +
-  labs(x = NULL, y = NULL) +
-  theme_classic(base_size = 14, base_family = "Times New Roman") +
-  theme(
-    axis.line = element_line(color = "black", linewidth = 0.8),
-    axis.text = element_text(color = "black", size = 14),
-    axis.title = element_blank(),
-    legend.position = "none"
-  )
+  labs(
+    x = NULL,
+    y = NULL
+  ) +
+  coord_cartesian(clip = "off") +
+  theme_cn
 
 
-############################################################
-## 11. Panel B: CNH vs transient richness
-############################################################
-
-panel_B <- ggplot(richness_cn_plot, aes(x = log_transient, y = CNH)) +
+## Panel B
+panel_B <- ggplot(richness_cn_df, aes(x = log_transient, y = CNH)) +
   geom_point(
     size = 1.6,
     alpha = 0.55,
@@ -2199,30 +2087,49 @@ panel_B <- ggplot(richness_cn_plot, aes(x = log_transient, y = CNH)) +
     fill = "#CFE8FA",
     linewidth = 0.8
   ) +
-  annotate("text", x = 1.1, y = 28, label = CNH_trans_label,
-           family = "Times New Roman", fontface = "bold", size = 5) +
-  annotate("text", x = -0.08, y = 42.8, label = "(B)",
-           family = "Times New Roman", fontface = "bold", size = 5) +
+  geom_text(
+    data = CNH_label_position,
+    aes(x = x, y = y, label = label),
+    inherit.aes = FALSE,
+    family = "Times New Roman",
+    fontface = "bold",
+    size = 5
+  ) +
+  annotate(
+    "text",
+    x = -0.015,
+    y = 42.8,
+    label = "(B)",
+    family = "Times New Roman",
+    fontface = "bold",
+    size = 5
+  ) +
+  scale_x_continuous(
+    limits = c(-0.02, 0.72),
+    breaks = c(0.0, 0.25, 0.50, 0.70)
+  ) +
   scale_y_continuous(
     limits = c(8, 44),
     breaks = seq(10, 40, by = 10),
     expand = c(0, 0)
   ) +
-  labs(x = NULL, y = NULL) +
-  theme_classic(base_size = 14, base_family = "Times New Roman") +
-  theme(
-    axis.line = element_line(color = "black", linewidth = 0.8),
-    axis.text = element_text(color = "black", size = 14),
-    axis.title = element_blank(),
-    legend.position = "none"
-  )
+  labs(
+    x = NULL,
+    y = NULL
+  ) +
+  coord_cartesian(clip = "off") +
+  theme_cn
 
 
-############################################################
-## 12. Panel D: CNL vs transient richness by treatment
-############################################################
+## Panel D: CNL vs transient richness by year
+panel_D_label <- data.frame(
+  year = factor("2018", levels = c("2018", "2019", "2020")),
+  x = -Inf,
+  y = Inf,
+  label = "(D)"
+)
 
-panel_D <- ggplot(richness_cn_D, aes(x = log_transient, y = CNL)) +
+panel_D <- ggplot(richness_cn_df, aes(x = log_transient, y = CNL)) +
   geom_point(
     size = 1.6,
     alpha = 0.55,
@@ -2236,56 +2143,667 @@ panel_D <- ggplot(richness_cn_D, aes(x = log_transient, y = CNL)) +
     linewidth = 0.8
   ) +
   geom_text(
-    data = CNL_trans_stats_by_trt,
-    aes(x = 0.35, y = 38, label = label),
+    data = CNL_year_stats,
+    aes(x = x, y = y, label = label),
     inherit.aes = FALSE,
     family = "Times New Roman",
     fontface = "bold",
-    size = 4.5
+    size = 4.4
   ) +
-  annotate("text", x = -0.08, y = 42.8, label = "(D)",
-           family = "Times New Roman", fontface = "bold", size = 5) +
-  facet_wrap(~ trt, nrow = 1) +
+  geom_text(
+    data = panel_D_label,
+    aes(x = x, y = y, label = label),
+    inherit.aes = FALSE,
+    hjust = -0.55,
+    vjust = 1.15,
+    family = "Times New Roman",
+    fontface = "bold",
+    size = 5
+  ) +
+  facet_wrap(~ year, nrow = 1) +
+  scale_x_continuous(
+    limits = c(-0.02, 0.72),
+    breaks = c(0.0, 0.5)
+  ) +
   scale_y_continuous(
     limits = c(6, 44),
     breaks = seq(10, 40, by = 10),
     expand = c(0, 0)
   ) +
-  labs(x = NULL, y = NULL) +
-  theme_classic(base_size = 14, base_family = "Times New Roman") +
+  labs(
+    x = NULL,
+    y = NULL
+  ) +
+  coord_cartesian(clip = "off") +
+  theme_cn +
   theme(
-    axis.line = element_line(color = "black", linewidth = 0.8),
-    axis.text = element_text(color = "black", size = 13),
-    axis.title = element_blank(),
-    strip.background = element_blank(),
-    strip.text = element_blank(),
-    panel.spacing = unit(0.12, "lines"),
-    legend.position = "none"
+    axis.title.y = element_text(color = "transparent"),
+    panel.spacing.x = unit(0.15, "lines")
   )
 
 
-############################################################
-## 13. Combine final figure
-############################################################
 
-fig_CN <- patchwork::wrap_plots(
-  panel_A, panel_C,
-  panel_B, panel_D,
-  ncol = 2
+left_y_title <- patchwork::wrap_elements(
+  full = grid::textGrob(
+    "C:N ratio (0-10 cm depth)",
+    rot = 90,
+    gp = grid::gpar(
+      fontsize = 15,
+      fontface = "bold",
+      fontfamily = "Times New Roman",
+      col = "black"
+    )
+  )
 )
 
-fig_CN
+middle_y_title <- patchwork::wrap_elements(
+  full = grid::textGrob(
+    "C:N ratio (10-20 cm depth)",
+    rot = 90,
+    gp = grid::gpar(
+      fontsize = 15,
+      fontface = "bold",
+      fontfamily = "Times New Roman",
+      col = "black"
+    )
+  )
+)
+
+bottom_x_title <- patchwork::wrap_elements(
+  full = grid::textGrob(
+    expression(log[10]*"(transient richness + 1)"),
+    gp = grid::gpar(
+      fontsize = 15,
+      fontface = "bold",
+      fontfamily = "Times New Roman",
+      col = "black"
+    )
+  )
+)
 
 
-############################################################
-## 14. Save final figure
-############################################################
+## 14. Final Figure. 5
+design_CN <- c(
+  patchwork::area(t = 1, l = 1, b = 2, r = 1),  # left shared y-axis title
+  patchwork::area(t = 1, l = 2, b = 1, r = 2),  # panel A
+  patchwork::area(t = 1, l = 3, b = 2, r = 3),  # middle shared y-axis title
+  patchwork::area(t = 1, l = 4, b = 1, r = 4),  # panel C
+  patchwork::area(t = 2, l = 2, b = 2, r = 2),  # panel B
+  patchwork::area(t = 2, l = 4, b = 2, r = 4),  # panel D
+  patchwork::area(t = 3, l = 2, b = 3, r = 4)   # bottom shared x-axis title
+)
 
+fig_5_CN <- left_y_title + panel_A + middle_y_title + panel_C +
+  panel_B + panel_D + bottom_x_title +
+  plot_layout(
+    design = design_CN,
+    widths = c(0.10, 1, 0.10, 1),
+    heights = c(1, 1, 0.12)
+  )
+
+fig_5_CN
 ggsave(
-  filename = "Figure_CN_ratio_final.tiff",
-  plot = fig_CN,
-  path = "C:/Users/Research Greenhouse/Desktop/paper goudie/goudie2/data",
+  filename = "figures/Figure_5_CN_ratio_final.tiff",
+  plot = fig_5_CN,
   dpi = 600,
+  width = 10,
+  height = 8,
+  units = "in",
+  compression = "lzw"
+)
+
+
+################################################## 5. Soil CO2 #################################################
+
+clean_trt <- function(x) {
+  x <- trimws(as.character(x))
+  dplyr::case_when(
+    x %in% c("CONTROL", "Control", "control") ~ "Control",
+    x %in% c("10m strip", "10 m", "10m", "10 m strip") ~ "10 m",
+    x %in% c("15m strip", "15 m", "15m", "15 m strip") ~ "15 m",
+    x %in% c("20m strip", "20 m", "20m", "20 m strip") ~ "20 m",
+    TRUE ~ x
+  )
+}
+
+required_richness_cols <- c(
+  "block", "label", "sampling", "year", "trt",
+  "total_richness", "core_richness",
+  "transient_richness", "transient_prop"
+)
+
+required_co2_cols <- c(
+  "blocks", "label", "trt", "year",
+  "May", "July", "October"
+)
+
+missing_richness <- setdiff(required_richness_cols, names(richness_df))
+missing_co2 <- setdiff(required_co2_cols, names(CO2))
+
+if (length(missing_richness) > 0) {
+  stop("Missing variables in richness_df: ", paste(missing_richness, collapse = ", "))
+}
+
+if (length(missing_co2) > 0) {
+  stop("Missing variables in CO2: ", paste(missing_co2, collapse = ", "))
+}
+
+
+## Quadrat-level richness to strip-year level Aggregation
+richness_strip <- richness_df %>%
+  mutate(
+    block = as.character(block),
+    label = as.character(label),
+    sampling = as.character(sampling),
+    year = as.numeric(as.character(year)),
+    trt = clean_trt(trt)
+  ) %>%
+  filter(year %in% c(2019, 2020)) %>%
+  group_by(block, label, year, trt) %>%
+  summarise(
+    total_richness = mean(total_richness, na.rm = TRUE),
+    core_richness = mean(core_richness, na.rm = TRUE),
+    transient_richness = mean(transient_richness, na.rm = TRUE),
+    transient_prop = mean(transient_prop, na.rm = TRUE),
+    n_quadrats = n_distinct(sampling),
+    n_rows = n(),
+    .groups = "drop"
+  )
+
+
+## Clean CO2 table
+co2_clean <- CO2 %>%
+  dplyr::rename(block = blocks) %>%
+  dplyr::mutate(
+    block = as.character(block),
+    label = as.character(label),
+    year = as.numeric(as.character(year)),
+    trt = clean_trt(trt)
+  ) %>%
+  dplyr::select(block, label, year, trt, May, July, October)
+
+rich_blocks <- sort(unique(richness_strip$block))
+co2_blocks <- sort(unique(co2_clean$block))
+
+cat("Blocks in richness data:\n")
+print(rich_blocks)
+
+cat("Blocks in CO2 data:\n")
+print(co2_blocks)
+
+co2_only <- setdiff(co2_blocks, rich_blocks)
+rich_only <- setdiff(rich_blocks, co2_blocks)
+
+cat("Blocks present only in CO2 data:\n")
+print(co2_only)
+
+cat("Blocks present only in richness data:\n")
+print(rich_only)
+
+if (length(co2_only) > 0 || length(rich_only) > 0) {
+  stop(
+    "Block names do not match. Inspect the printed block names above, ",
+    "then correct them explicitly before joining."
+  )
+}
+
+
+## Seasonal CO2 table
+co2_season_long <- co2_clean %>%
+  pivot_longer(
+    cols = c(May, July, October),
+    names_to = "season",
+    values_to = "CO2_value"
+  ) %>%
+  mutate(
+    block = factor(block),
+    label = factor(label),
+    strip_id = interaction(block, label, drop = TRUE),
+    strip_id = factor(strip_id),
+    year = factor(year, levels = c("2019", "2020")),
+    trt = factor(trt, levels = c("Control", "10 m", "15 m", "20 m")),
+    season = factor(season, levels = c("May", "July", "October")),
+    log_CO2 = log(CO2_value)
+  )
+
+
+## Join of seasonal CO2 with strip-year richness
+co2_season_richness <- co2_season_long %>%
+  dplyr::mutate(
+    block = as.character(block),
+    label = as.character(label),
+    year = as.character(year),
+    trt = as.character(trt),
+    season = as.character(season)
+  ) %>%
+  dplyr::select(block, label, year, trt, season, CO2_value) %>%
+  dplyr::inner_join(
+    richness_strip %>%
+      dplyr::mutate(
+        block = as.character(block),
+        label = as.character(label),
+        year = as.character(year),
+        trt = as.character(trt)
+      ),
+    by = c("block", "label", "year", "trt")
+  ) %>%
+  dplyr::mutate(
+    block = factor(block),
+    label = factor(label),
+    strip_id = interaction(block, label, drop = TRUE),
+    strip_id = factor(strip_id),
+    year = factor(year, levels = c("2019", "2020")),
+    trt = factor(trt, levels = c("Control", "10 m", "15 m", "20 m")),
+    season = factor(season, levels = c("May", "July", "October")),
+    log_CO2 = log(CO2_value),
+    transient_c = transient_richness - mean(transient_richness, na.rm = TRUE),
+    transient_prop_c = transient_prop - mean(transient_prop, na.rm = TRUE),
+    core_c = core_richness - mean(core_richness, na.rm = TRUE)
+  )
+
+## Final data 
+co2_season_richness %>%
+  count(year, trt, season)
+
+co2_season_richness %>%
+  count(block, label, year, season) %>%
+  filter(n > 1)
+
+co2_season_richness %>%
+  count(n_quadrats, n_rows)
+
+summary(co2_season_richness$CO2_value)
+summary(co2_season_richness$log_CO2)
+summary(co2_season_richness$transient_richness)
+summary(co2_season_richness$transient_prop)
+summary(co2_season_richness$core_richness)
+
+nrow(co2_season_richness)
+
+
+## Reference seasonal model
+model_season_ref <- lmer(
+  log_CO2 ~ season * trt + season * year + trt * year +
+    (1 | block) + (1 | strip_id),
+  data = co2_season_richness,
+  REML = FALSE
+)
+
+summary(model_season_ref)
+car::Anova(model_season_ref, type = 2)
+isSingular(model_season_ref)
+
+
+## Final transient richness model
+model_season_transient <- lmer(
+  log_CO2 ~ season * transient_c + season * trt + season * year + trt * year +
+    (1 | block) + (1 | strip_id),
+  data = co2_season_richness,
+  REML = FALSE
+)
+
+summary(model_season_transient)
+car::Anova(model_season_transient, type = 2)
+anova(model_season_ref, model_season_transient)
+isSingular(model_season_transient)
+
+
+
+## Sensitivity model: account for repeated seasonal measures
+co2_season_richness <- co2_season_richness %>%
+  mutate(
+    strip_year_id = interaction(block, label, year, drop = TRUE),
+    strip_year_id = factor(strip_year_id)
+  )
+
+model_season_transient_sensitivity <- lmer(
+  log_CO2 ~ season * transient_c + season * trt + season * year + trt * year +
+    (1 | block) + (1 | strip_id) + (1 | strip_year_id),
+  data = co2_season_richness,
+  REML = FALSE
+)
+
+summary(model_season_transient_sensitivity)
+
+car::Anova(model_season_transient_sensitivity, type = 2)
+
+AIC(
+  model_season_ref,
+  model_season_transient,
+  model_season_transient_sensitivity
+)
+
+isSingular(model_season_transient_sensitivity)
+
+sim_season_transient_sensitivity <- DHARMa::simulateResiduals(
+  model_season_transient_sensitivity,
+  plot = FALSE
+)
+
+DHARMa::testUniformity(sim_season_transient_sensitivity, plot = FALSE)
+DHARMa::testDispersion(sim_season_transient_sensitivity, plot = FALSE)
+DHARMa::testOutliers(sim_season_transient_sensitivity, plot = FALSE)
+
+transient_slopes_by_season_sensitivity <- emtrends(
+  model_season_transient_sensitivity,
+  ~ season,
+  var = "transient_c"
+)
+
+transient_slopes_by_season_sensitivity
+
+pairs(
+  transient_slopes_by_season_sensitivity,
+  adjust = "tukey"
+)
+
+## Supporting models
+model_season_transient_prop <- lmer(
+  log_CO2 ~ season * transient_prop_c + season * trt + season * year + trt * year +
+    (1 | block) + (1 | strip_id),
+  data = co2_season_richness,
+  REML = FALSE
+)
+
+summary(model_season_transient_prop)
+car::Anova(model_season_transient_prop, type = 2)
+anova(model_season_ref, model_season_transient_prop)
+isSingular(model_season_transient_prop)
+
+model_season_core <- lmer(
+  log_CO2 ~ season * core_c + season * trt + season * year + trt * year +
+    (1 | block) + (1 | strip_id),
+  data = co2_season_richness,
+  REML = FALSE
+)
+
+summary(model_season_core)
+car::Anova(model_season_core, type = 2)
+anova(model_season_ref, model_season_core)
+isSingular(model_season_core)
+
+
+AIC(
+  model_season_ref,
+  model_season_transient,
+  model_season_transient_prop,
+  model_season_core
+)
+
+sim_season_transient <- DHARMa::simulateResiduals(
+  model_season_transient,
+  plot = FALSE
+)
+
+DHARMa::testUniformity(sim_season_transient, plot = FALSE)
+DHARMa::testDispersion(sim_season_transient, plot = FALSE)
+DHARMa::testOutliers(sim_season_transient, plot = FALSE)
+
+
+## Seasonal slopes of transient richness
+transient_slopes_by_season <- emtrends(
+  model_season_transient,
+  ~ season,
+  var = "transient_c"
+)
+
+transient_slopes_by_season
+
+pairs(
+  transient_slopes_by_season,
+  adjust = "tukey"
+)
+
+############################################################
+## Figure 6 data
+############################################################
+
+emm_year <- emmeans(model_season_transient, ~ year)
+
+year_letters <- multcomp::cld(
+  emm_year,
+  adjust = "tukey",
+  Letters = letters,
+  sort = FALSE
+) %>%
+  as.data.frame() %>%
+  dplyr::mutate(.group = gsub(" ", "", .group)) %>%
+  dplyr::select(year, .group)
+
+year_df <- as.data.frame(emm_year) %>%
+  dplyr::left_join(year_letters, by = "year") %>%
+  dplyr::mutate(
+    year = factor(year, levels = c("2019", "2020")),
+    label_y = upper.CL + 0.06
+  )
+
+transient_mean <- mean(co2_season_richness$transient_richness, na.rm = TRUE)
+transient_sd <- sd(co2_season_richness$transient_richness, na.rm = TRUE)
+
+transient_values <- c(
+  0,
+  transient_mean,
+  transient_mean + transient_sd
+)
+
+emm_transient_season_df <- emmeans(
+  model_season_transient,
+  ~ season | transient_c,
+  at = list(transient_c = transient_values - transient_mean)
+) %>%
+  as.data.frame() %>%
+  dplyr::mutate(
+    transient_richness_value = transient_c + transient_mean,
+    transient_level = dplyr::case_when(
+      abs(transient_richness_value - 0) < 1e-8 ~ "Low transient richness",
+      abs(transient_richness_value - transient_mean) < 1e-8 ~ "Mean transient richness",
+      transient_richness_value > transient_mean ~ "High transient richness"
+    ),
+    transient_level = factor(
+      transient_level,
+      levels = c(
+        "Low transient richness",
+        "Mean transient richness",
+        "High transient richness"
+      )
+    ),
+    season = factor(season, levels = c("May", "July", "October")),
+    season_num = dplyr::case_when(
+      season == "May" ~ 1,
+      season == "July" ~ 2,
+      season == "October" ~ 3
+    )
+  )
+
+co2_points <- co2_season_richness %>%
+  dplyr::mutate(
+    season = factor(season, levels = c("May", "July", "October")),
+    season_num = dplyr::case_when(
+      season == "May" ~ 1,
+      season == "July" ~ 2,
+      season == "October" ~ 3
+    )
+  )
+
+
+## theme
+figure_theme <- theme_classic(base_size = 14) +
+  theme(
+    axis.title.x = element_text(face = "bold", size = 15),
+    axis.text = element_text(color = "black", size = 13),
+    axis.line = element_line(color = "black", linewidth = 0.7),
+    axis.ticks = element_line(color = "black", linewidth = 0.7)
+  )
+
+
+## Panel A
+panel_A <- ggplot(year_df, aes(x = year, y = emmean)) +
+  geom_errorbar(
+    aes(
+      ymin = emmean - SE,
+      ymax = emmean + SE
+    ),
+    width = 0.10,
+    linewidth = 0.75,
+    color = "black"
+  ) +
+  geom_point(
+    size = 3.8,
+    shape = 21,
+    fill = "grey78",
+    color = "black",
+    stroke = 0.75
+  ) +
+  geom_text(
+    aes(
+      y = emmean + SE + 0.08,
+      label = .group
+    ),
+    size = 5,
+    fontface = "bold"
+  ) +
+  annotate(
+    "text",
+    x = 0.48,
+    y = 0.80,
+    label = "(A)",
+    fontface = "bold",
+    size = 5
+  ) +
+  scale_y_continuous(
+    breaks = seq(-0.25, 0.75, by = 0.25),
+    expand = c(0, 0)
+  ) +
+  coord_cartesian(
+    ylim = c(-0.25, 0.82),
+    clip = "off"
+  ) +
+  labs(
+    x = "Year",
+    y = NULL
+  ) +
+  figure_theme +
+  theme(
+    plot.margin = margin(5, 18, 5, 18)
+  )
+
+panel_A
+
+
+## Panel B
+panel_B <- ggplot() +
+  geom_jitter(
+    data = co2_points,
+    aes(x = season_num, y = log_CO2),
+    width = 0.055,
+    height = 0,
+    color = "grey55",
+    alpha = 0.35,
+    size = 1.7,
+    shape = 16
+  ) +
+  geom_line(
+    data = emm_transient_season_df,
+    aes(
+      x = season_num,
+      y = emmean,
+      group = transient_level,
+      color = transient_level
+    ),
+    linewidth = 1.45
+  ) +
+  geom_errorbar(
+    data = emm_transient_season_df,
+    aes(
+      x = season_num,
+      ymin = lower.CL,
+      ymax = upper.CL,
+      color = transient_level
+    ),
+    width = 0.05,
+    linewidth = 0.8
+  ) +
+  geom_point(
+    data = emm_transient_season_df,
+    aes(
+      x = season_num,
+      y = emmean,
+      color = transient_level
+    ),
+    size = 3.0
+  ) +
+  annotate(
+    "text",
+    x = 0.88,
+    y = 2.35,
+    label = "(B)",
+    fontface = "bold",
+    size = 5
+  ) +
+  scale_x_continuous(
+    breaks = c(1, 2, 3),
+    labels = c("EGS", "PGS", "LGS"),
+    expand = expansion(mult = c(0.04, 0.04))
+  ) +
+  scale_y_continuous(
+    breaks = seq(-2.5, 2.5, by = 0.5),
+    expand = c(0, 0)
+  ) +
+  coord_cartesian(
+    ylim = c(-2.5, 2.5),
+    clip = "off"
+  ) +
+  scale_color_manual(
+    values = c(
+      "Low transient richness" = "#9ecae1",
+      "Mean transient richness" = "#2171b5",
+      "High transient richness" = "#08306b"
+    )
+  ) +
+  labs(
+    x = "Growing season stage",
+    y = NULL,
+    color = NULL
+  ) +
+  figure_theme +
+  theme(
+    legend.position = c(0.72, 0.22),
+    legend.title = element_blank(),
+    legend.background = element_blank(),
+    legend.key = element_blank(),
+    legend.text = element_text(size = 12, color = "black"),
+    plot.margin = margin(5, 18, 8, 18)
+  )
+
+panel_B
+
+
+## Final figure 6
+y_axis_label <- patchwork::wrap_elements(
+  full = grid::textGrob(
+    label = expression(log("soil "~CO[2])),
+    x = 0.55,
+    y = 0.64,
+    rot = 90,
+    gp = grid::gpar(fontsize = 15, fontface = "bold")
+  )
+)
+
+figure_body <- panel_A / panel_B +
+  patchwork::plot_layout(
+    heights = c(0.78, 1.45)
+  )
+
+figure_6 <- (y_axis_label | figure_body) +
+  patchwork::plot_layout(
+    widths = c(0.035, 1)
+  )
+
+figure_6
+ggsave(
+  filename = "figures/Figure_6_CO2_final.tiff",
+  plot = figure_6,
+  dpi = 800,
   width = 10,
   height = 8,
   units = "in",
