@@ -1128,6 +1128,8 @@ ggsave(
   plot = fig3,
   width = 8,
   height = 10.5,
+  units = "in",
+  compression = "lzw",
   dpi = 800
 )
 
